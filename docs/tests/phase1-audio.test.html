@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Phase 1 Tests — Config &amp; Audio Capture</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 780px; margin: 24px auto; padding: 0 16px; }
+    .test-summary { font-weight: 700; padding: 10px 12px; border-radius: 6px; margin-bottom: 12px; background: #eee; }
+    .test-summary[data-status="pass"] { background: #d1fae5; color: #065f46; }
+    .test-summary[data-status="fail"] { background: #fee2e2; color: #991b1b; }
+    .test-list { list-style: none; padding: 0; display: grid; gap: 8px; }
+    .test-row { padding: 8px 10px; border-radius: 6px; border: 1px solid #ddd; }
+    .test-row.pass .badge { color: #065f46; font-weight: 700; }
+    .test-row.fail .badge { color: #991b1b; font-weight: 700; }
+    .detail { margin: 6px 0 0; font-size: 12px; white-space: pre-wrap; color: #7f1d1d; }
+    .manual { margin-top: 24px; padding-top: 16px; border-top: 1px solid #ddd; }
+  </style>
+</head>
+<body>
+  <h1>Phase 1 Automated Tests</h1>
+  <div id="results"></div>
+
+  <section class="manual">
+    <h2>Optional Live Mic Check</h2>
+    <button id="mic-btn">Record 2s from Live Mic</button>
+    <p id="mic-out">Idle</p>
+  </section>
+
+  <script type="module">
+    import { WHISPER_CONFIG } from '../src/config.js';
+    import { mixToMono, decodeAudioBuffer, decodeAudioFile, createRecorder } from '../src/audio-capture.js';
+    import { test, assertEqual, assertTrue, assertApprox, assertThrows, runTests } from './test-runner.js';
+
+    function createStereoWavBlob(durationSec = 0.5, sampleRate = 48000, freq = 440) {
+      const frames = Math.floor(durationSec * sampleRate);
+      const dataBytes = frames * 2 * 2;
+      const buf = new ArrayBuffer(44 + dataBytes);
+      const view = new DataView(buf);
+      const str = (off, s) => [...s].forEach((c, i) => view.setUint8(off + i, c.charCodeAt(0)));
+      str(0, 'RIFF'); view.setUint32(4, 36 + dataBytes, true); str(8, 'WAVE');
+      str(12, 'fmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true);
+      view.setUint16(22, 2, true); view.setUint32(24, sampleRate, true);
+      view.setUint32(28, sampleRate * 4, true); view.setUint16(32, 4, true);
+      view.setUint16(34, 16, true); str(36, 'data'); view.setUint32(40, dataBytes, true);
+      for (let i = 0; i < frames; i += 1) {
+        const sample = Math.round(Math.sin((2 * Math.PI * freq * i) / sampleRate) * 16000);
+        view.setInt16(44 + i * 4, sample, true);
+        view.setInt16(46 + i * 4, sample, true);
+      }
+      return new Blob([buf], { type: 'audio/wav' });
+    }
+
+    function computeRms(pcm) {
+      let sum = 0;
+      for (let i = 0; i < pcm.length; i += 1) sum += pcm[i] * pcm[i];
+      return Math.sqrt(sum / pcm.length);
+    }
+
+    test('config.js exports frozen WHISPER_CONFIG with valid fields', () => {
+      assertTrue(Object.isFrozen(WHISPER_CONFIG), 'WHISPER_CONFIG must be frozen');
+      assertEqual(WHISPER_CONFIG.MODEL_ID, 'onnx-community/whisper-base');
+      assertEqual(WHISPER_CONFIG.TARGET_SAMPLE_RATE, 16000);
+      assertTrue(WHISPER_CONFIG.LANGUAGES.length > 0, 'LANGUAGES must be non-empty');
+      assertEqual(WHISPER_CONFIG.DTYPE.wasm, 'q8');
+    });
+
+    test('mixToMono averages stereo channels accurately', () => {
+      const fake = {
+        numberOfChannels: 2,
+        length: 3,
+        getChannelData: (ch) => (ch === 0 ? new Float32Array([1, 0.5, -1]) : new Float32Array([0, 0.5, 1])),
+      };
+      const mono = mixToMono(fake);
+      assertTrue(mono instanceof Float32Array);
+      assertEqual(mono.length, 3);
+      assertApprox(mono[0], 0.5, 1e-6);
+      assertApprox(mono[1], 0.5, 1e-6);
+      assertApprox(mono[2], 0.0, 1e-6);
+    });
+
+    test('decodeAudioFile resamples 48 kHz stereo WAV to 16 kHz mono Float32Array', async () => {
+      const wavFile = new File([createStereoWavBlob(0.5, 48000, 440)], 'tone.wav', { type: 'audio/wav' });
+      const pcm = await decodeAudioFile(wavFile);
+      assertTrue(pcm instanceof Float32Array, 'Output must be Float32Array');
+      assertApprox(pcm.length, 8000, 64, 'Expected ~8000 samples for 0.5s @ 16 kHz');
+      assertTrue(computeRms(pcm) > 0.1, 'Resampled signal RMS must be > 0.1');
+    });
+
+    test('decodeAudioBuffer throws on empty or corrupted bytes', async () => {
+      await assertThrows(() => decodeAudioBuffer(new ArrayBuffer(0)), 'Empty buffer must throw');
+      const garbage = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]).buffer;
+      await assertThrows(() => decodeAudioBuffer(garbage), 'Corrupted audio must throw');
+    });
+
+    test('createRecorder starts, stops, decodes PCM, and stops all mic tracks', async () => {
+      let stoppedTracks = 0;
+      const wavBlob = createStereoWavBlob(0.25, 48000, 440);
+      const fakeStream = { getTracks: () => [{ stop: () => { stoppedTracks += 1; } }] };
+      class MockMediaRecorder {
+        constructor() { this.mimeType = 'audio/wav'; }
+        start() {}
+        stop() {
+          this.ondataavailable?.({ data: wavBlob });
+          this.onstop?.();
+        }
+      }
+      const rec = createRecorder({
+        mediaDevices: { getUserMedia: async () => fakeStream },
+        MediaRecorderClass: MockMediaRecorder,
+      });
+      await rec.start();
+      assertTrue(rec.isRecording(), 'Should be recording after start()');
+      await assertThrows(() => rec.start(), 'Double start() must throw');
+      const result = await rec.stop();
+      assertEqual(rec.isRecording(), false, 'Should not be recording after stop()');
+      assertEqual(stoppedTracks, 1, 'Mic track must be stopped');
+      assertEqual(result.sampleRate, 16000);
+      assertApprox(result.pcm.length, 4000, 64);
+    });
+
+    test('createRecorder rejects cleanly on denied mic permission', async () => {
+      const rec = createRecorder({
+        mediaDevices: { getUserMedia: async () => { throw new Error('Permission denied'); } },
+        MediaRecorderClass: class {},
+      });
+      await assertThrows(() => rec.start(), 'Denied permission must reject');
+      assertEqual(rec.isRecording(), false);
+    });
+
+    await runTests(document.getElementById('results'));
+
+    const micBtn = document.getElementById('mic-btn');
+    const micOut = document.getElementById('mic-out');
+    micBtn.addEventListener('click', async () => {
+      micBtn.disabled = true;
+      micOut.textContent = 'Recording 2s...';
+      const rec = createRecorder();
+      try {
+        await rec.start();
+        await new Promise((r) => setTimeout(r, 2000));
+        const { pcm, durationSec } = await rec.stop();
+        micOut.textContent = `Captured ${pcm.length} samples (${durationSec.toFixed(2)}s @ 16 kHz), RMS=${computeRms(pcm).toFixed(4)}`;
+      } catch (err) {
+        micOut.textContent = `Error: ${err.message}`;
+      } finally {
+        micBtn.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>

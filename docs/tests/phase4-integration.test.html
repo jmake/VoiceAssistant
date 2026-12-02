@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Phase 4 Tests — End-to-End Integration</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 780px; margin: 24px auto; padding: 0 16px; }
+    .test-summary { font-weight: 700; padding: 10px 12px; border-radius: 6px; margin-bottom: 12px; background: #eee; }
+    .test-summary[data-status="pass"] { background: #d1fae5; color: #065f46; }
+    .test-summary[data-status="fail"] { background: #fee2e2; color: #991b1b; }
+    .live-status { font-size: 14px; padding: 8px 10px; border-radius: 6px; background: #eff6ff; color: #1e40af; margin-bottom: 12px; }
+    .test-list { list-style: none; padding: 0; display: grid; gap: 8px; }
+    .test-row { padding: 8px 10px; border-radius: 6px; border: 1px solid #ddd; }
+    .test-row.pass .badge { color: #065f46; font-weight: 700; }
+    .test-row.fail .badge { color: #991b1b; font-weight: 700; }
+    .detail { margin: 6px 0 0; font-size: 12px; white-space: pre-wrap; color: #7f1d1d; }
+    #fixture { display: none; }
+  </style>
+</head>
+<body>
+  <h1>Phase 4 Integration Tests</h1>
+  <div id="live-status" class="live-status">Running integration tests...</div>
+  <div id="results"></div>
+  <div id="fixture"></div>
+
+  <script type="module">
+    import { createApp } from '../src/app.js';
+    import { test, assertEqual, assertTrue, runTests } from './test-runner.js';
+
+    const liveStatus = document.getElementById('live-status');
+    const fixtureHost = document.getElementById('fixture');
+    let appHtml = '';
+
+    async function mountFixture(deps = {}) {
+      if (!appHtml) {
+        const res = await fetch('../index.html');
+        const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
+        const main = doc.getElementById('stt-app');
+        main.dataset.manualBoot = 'true';
+        appHtml = main.outerHTML;
+      }
+      fixtureHost.innerHTML = appHtml;
+      const root = fixtureHost.querySelector('#stt-app');
+      return { root, app: createApp(root, deps) };
+    }
+
+    function createFakeDeps(overrides = {}) {
+      let recording = false;
+      let loaded = false;
+      const calls = { transcribedOpts: null };
+      return {
+        calls,
+        recorder: {
+          isRecording: () => recording,
+          start: async () => { recording = true; },
+          stop: async () => { recording = false; return { pcm: new Float32Array(16000) }; },
+          cancel: () => { recording = false; },
+        },
+        client: {
+          isLoaded: () => loaded,
+          load: async (onProgress) => {
+            onProgress?.({ file: 'model.onnx', progress: 100 });
+            loaded = true;
+            return { device: 'wasm', modelId: 'onnx-community/whisper-base' };
+          },
+          transcribe: async (_pcm, opts) => {
+            calls.transcribedOpts = opts;
+            return { text: 'mock transcript', elapsedMs: 320 };
+          },
+          dispose: () => {},
+        },
+        decodeFile: async () => new Float32Array(16000),
+        ...overrides,
+      };
+    }
+
+    function createWavFile(durationSec = 1.0, sampleRate = 16000) {
+      const frames = Math.floor(durationSec * sampleRate);
+      const buf = new ArrayBuffer(44 + frames * 2);
+      const view = new DataView(buf);
+      const str = (off, s) => [...s].forEach((c, i) => view.setUint8(off + i, c.charCodeAt(0)));
+      str(0, 'RIFF'); view.setUint32(4, 36 + frames * 2, true); str(8, 'WAVE');
+      str(12, 'fmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true);
+      view.setUint16(22, 1, true); view.setUint32(24, sampleRate, true);
+      view.setUint32(28, sampleRate * 2, true); view.setUint16(32, 2, true);
+      view.setUint16(34, 16, true); str(36, 'data'); view.setUint32(40, frames * 2, true);
+      return new File([buf], 'test.wav', { type: 'audio/wav' });
+    }
+
+    test('record -> stop -> transcribe -> render flow works with auto model load', async () => {
+      const { app } = await mountFixture(createFakeDeps());
+      await app.handleRecordToggle();
+      assertEqual(app.ui.getState(), 'recording');
+      await app.handleRecordToggle();
+      assertEqual(app.ui.getState(), 'ready');
+      assertEqual(app.ui.getTranscript(), 'mock transcript');
+    });
+
+    test('file upload -> decode -> transcribe passes selected language and task', async () => {
+      const deps = createFakeDeps();
+      const { root, app } = await mountFixture(deps);
+      root.querySelector('[data-role="language"]').value = 'es';
+      root.querySelector('[data-role="task"]').value = 'translate';
+      await app.handleFileSelect(new File(['x'], 'clip.wav'));
+      assertEqual(app.ui.getState(), 'ready');
+      assertEqual(app.ui.getTranscript(), 'mock transcript');
+      assertEqual(deps.calls.transcribedOpts.language, 'es');
+      assertEqual(deps.calls.transcribedOpts.task, 'translate');
+    });
+
+    test('rejects audio shorter than MIN_AUDIO_SECONDS without stuck buttons', async () => {
+      const deps = createFakeDeps({ decodeFile: async () => new Float32Array(100) });
+      const { root, app } = await mountFixture(deps);
+      await app.handleFileSelect(new File(['x'], 'tiny.wav'));
+      assertEqual(app.ui.getState(), 'error');
+      assertEqual(root.querySelector('[data-role="record-btn"]').disabled, false);
+      assertTrue(root.querySelector('[data-role="error"]').textContent.includes('too short'));
+    });
+
+    test('concurrency guard ignores overlapping actions while transcribing', async () => {
+      let release;
+      let count = 0;
+      const deps = createFakeDeps({
+        client: {
+          isLoaded: () => true,
+          load: async () => ({ device: 'wasm' }),
+          transcribe: () => new Promise((res) => {
+            count += 1;
+            release = () => res({ text: 'first only', elapsedMs: 10 });
+          }),
+          dispose: () => {},
+        },
+      });
+      const { app } = await mountFixture(deps);
+      const p1 = app.handleFileSelect(new File(['a'], 'a.wav'));
+      await new Promise((r) => setTimeout(r, 0));
+      const p2 = app.handleFileSelect(new File(['b'], 'b.wav'));
+      release();
+      await Promise.all([p1, p2]);
+      assertEqual(count, 1, 'Second overlapping call must be ignored');
+      assertEqual(app.ui.getTranscript(), 'first only');
+    });
+
+    test('recovers cleanly from worker errors with controls re-enabled', async () => {
+      const deps = createFakeDeps({
+        client: {
+          isLoaded: () => false,
+          load: async () => { throw new Error('Network offline'); },
+          transcribe: async () => ({ text: '', elapsedMs: 0 }),
+          dispose: () => {},
+        },
+      });
+      const { root, app } = await mountFixture(deps);
+      await app.handleLoad();
+      assertEqual(app.ui.getState(), 'error');
+      assertEqual(root.querySelector('[data-role="load-btn"]').disabled, false);
+      assertEqual(root.querySelector('[data-role="error"]').textContent, 'Network offline');
+    });
+
+    test('real end-to-end pipeline decodes and transcribes in-memory WAV via createApp', async () => {
+      liveStatus.textContent = 'Running real end-to-end WAV pipeline test...';
+      const { app } = await mountFixture();
+      try {
+        await app.handleFileSelect(createWavFile(1.0, 16000));
+        assertEqual(app.ui.getState(), 'ready', 'App must return to ready state');
+        assertTrue(app.ui.getTranscript().length > 0, 'Transcript field must be populated');
+        liveStatus.textContent = `Real end-to-end pipeline passed (output: "${app.ui.getTranscript()}").`;
+      } finally {
+        app.dispose();
+      }
+    });
+
+    await runTests(document.getElementById('results'));
+  </script>
+</body>
+</html>

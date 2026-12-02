@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Phase 2 Tests — Whisper Worker &amp; Client</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 780px; margin: 24px auto; padding: 0 16px; }
+    .test-summary { font-weight: 700; padding: 10px 12px; border-radius: 6px; margin-bottom: 12px; background: #eee; }
+    .test-summary[data-status="pass"] { background: #d1fae5; color: #065f46; }
+    .test-summary[data-status="fail"] { background: #fee2e2; color: #991b1b; }
+    .live-status { font-size: 14px; padding: 8px 10px; border-radius: 6px; background: #eff6ff; color: #1e40af; margin-bottom: 12px; }
+    .test-list { list-style: none; padding: 0; display: grid; gap: 8px; }
+    .test-row { padding: 8px 10px; border-radius: 6px; border: 1px solid #ddd; }
+    .test-row.pass .badge { color: #065f46; font-weight: 700; }
+    .test-row.fail .badge { color: #991b1b; font-weight: 700; }
+    .detail { margin: 6px 0 0; font-size: 12px; white-space: pre-wrap; color: #7f1d1d; }
+  </style>
+</head>
+<body>
+  <h1>Phase 2 Automated Tests</h1>
+  <div id="live-status" class="live-status">Initializing test suite...</div>
+  <div id="results"></div>
+
+  <script type="module">
+    import { WHISPER_CONFIG } from '../src/config.js';
+    import { createWhisperClient } from '../src/whisper-client.js';
+    import { test, assertEqual, assertTrue, assertThrows, runTests } from './test-runner.js';
+
+    const liveStatus = document.getElementById('live-status');
+
+    function createMockWorkerEnv(handler) {
+      let terminated = false;
+      const posted = [];
+      const worker = {
+        onmessage: null,
+        onerror: null,
+        postMessage(msg, transfer) {
+          posted.push({ msg, transfer });
+          handler(msg, (reply) => queueMicrotask(() => worker.onmessage?.({ data: reply })), transfer);
+        },
+        terminate() { terminated = true; },
+      };
+      return {
+        createWorker: () => worker,
+        posted,
+        isTerminated: () => terminated,
+      };
+    }
+
+    test('load() emits progress events and resolves device + modelId', async () => {
+      const env = createMockWorkerEnv((msg, emit) => {
+        if (msg.type === 'load') {
+          emit({ type: 'progress', id: msg.id, data: { status: 'progress', progress: 50 } });
+          emit({ type: 'load-result', id: msg.id, device: 'webgpu', modelId: WHISPER_CONFIG.MODEL_ID });
+        }
+      });
+      const client = createWhisperClient({ createWorker: env.createWorker });
+      const updates = [];
+      const info = await client.load((p) => updates.push(p.progress));
+      assertEqual(updates.length, 1);
+      assertEqual(updates[0], 50);
+      assertEqual(info.device, 'webgpu');
+      assertEqual(client.isLoaded(), true);
+      assertEqual(client.getDevice(), 'webgpu');
+    });
+
+    test('load() is idempotent once loaded', async () => {
+      const env = createMockWorkerEnv((msg, emit) => {
+        emit({ type: 'load-result', id: msg.id, device: 'wasm', modelId: WHISPER_CONFIG.MODEL_ID });
+      });
+      const client = createWhisperClient({ createWorker: env.createWorker });
+      await client.load();
+      await client.load();
+      assertEqual(env.posted.length, 1, 'Should not post load twice');
+    });
+
+    test('transcribe() transfers Float32Array buffer and resolves text + elapsedMs', async () => {
+      const env = createMockWorkerEnv((msg, emit) => {
+        if (msg.type === 'load') {
+          emit({ type: 'load-result', id: msg.id, device: 'wasm', modelId: WHISPER_CONFIG.MODEL_ID });
+        } else if (msg.type === 'transcribe') {
+          emit({ type: 'transcribe-result', id: msg.id, text: 'hello world', elapsedMs: 120 });
+        }
+      });
+      const client = createWhisperClient({ createWorker: env.createWorker });
+      await client.load();
+      const pcm = new Float32Array([0.1, -0.1, 0.2]);
+      const expectedBuf = pcm.buffer;
+      const result = await client.transcribe(pcm, { language: 'en' });
+      assertEqual(result.text, 'hello world');
+      assertEqual(result.elapsedMs, 120);
+      assertEqual(env.posted[1].transfer[0], expectedBuf, 'Must transfer underlying ArrayBuffer');
+    });
+
+    test('transcribe() rejects before load() and blocks concurrent calls', async () => {
+      let releaseTranscribe;
+      const env = createMockWorkerEnv((msg, emit) => {
+        if (msg.type === 'load') {
+          emit({ type: 'load-result', id: msg.id, device: 'wasm', modelId: WHISPER_CONFIG.MODEL_ID });
+        } else if (msg.type === 'transcribe') {
+          releaseTranscribe = () => emit({ type: 'transcribe-result', id: msg.id, text: 'ok', elapsedMs: 5 });
+        }
+      });
+      const client = createWhisperClient({ createWorker: env.createWorker });
+      await assertThrows(() => client.transcribe(new Float32Array(10)), 'Must reject before load');
+      await client.load();
+      const first = client.transcribe(new Float32Array(10));
+      assertEqual(client.isBusy(), true);
+      await assertThrows(() => client.transcribe(new Float32Array(10)), 'Must block concurrent call');
+      releaseTranscribe();
+      await first;
+      assertEqual(client.isBusy(), false);
+    });
+
+    test('worker error rejects cleanly and dispose() terminates worker', async () => {
+      const env = createMockWorkerEnv((msg, emit) => {
+        if (msg.type === 'load') emit({ type: 'error', id: msg.id, message: 'boom' });
+      });
+      const client = createWhisperClient({ createWorker: env.createWorker });
+      await assertThrows(() => client.load(), 'Worker error must reject');
+      assertEqual(client.isBusy(), false);
+      client.dispose();
+      assertEqual(env.isTerminated(), true);
+      assertEqual(client.isLoaded(), false);
+    });
+
+    test('real worker loads onnx-community/whisper-base and transcribes 1s PCM', async () => {
+      const client = createWhisperClient();
+      let progressCount = 0;
+      liveStatus.textContent = 'Real Worker Test: loading onnx-community/whisper-base (first run downloads ~75-150 MB)...';
+      try {
+        const loaded = await client.load((p) => {
+          progressCount += 1;
+          const pct = typeof p?.progress === 'number' ? `${p.progress.toFixed(0)}%` : (p?.status || '');
+          liveStatus.textContent = `Real Worker Test: ${p?.file || 'model'} ${pct}`;
+        });
+        assertTrue(loaded.device === 'webgpu' || loaded.device === 'wasm', `Unexpected device: ${loaded.device}`);
+        assertEqual(loaded.modelId, WHISPER_CONFIG.MODEL_ID);
+        assertTrue(progressCount > 0, 'Expected progress callbacks during model load');
+
+        liveStatus.textContent = `Model loaded on ${loaded.device}. Running inference on 1s 16 kHz audio...`;
+        const pcm = new Float32Array(16000);
+        const result = await client.transcribe(pcm, { language: 'en', task: 'transcribe' });
+        assertEqual(typeof result.text, 'string', 'Expected string transcript');
+        assertTrue(result.elapsedMs >= 0, 'Expected non-negative elapsedMs');
+        liveStatus.textContent = `Real Worker Test passed on ${loaded.device} (${result.elapsedMs} ms).`;
+      } finally {
+        client.dispose();
+      }
+    });
+
+    await runTests(document.getElementById('results'));
+  </script>
+</body>
+</html>

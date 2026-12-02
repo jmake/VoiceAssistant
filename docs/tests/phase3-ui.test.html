@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Phase 3 Tests — Decoupled UI</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 780px; margin: 24px auto; padding: 0 16px; }
+    .test-summary { font-weight: 700; padding: 10px 12px; border-radius: 6px; margin-bottom: 12px; background: #eee; }
+    .test-summary[data-status="pass"] { background: #d1fae5; color: #065f46; }
+    .test-summary[data-status="fail"] { background: #fee2e2; color: #991b1b; }
+    .test-list { list-style: none; padding: 0; display: grid; gap: 8px; }
+    .test-row { padding: 8px 10px; border-radius: 6px; border: 1px solid #ddd; }
+    .test-row.pass .badge { color: #065f46; font-weight: 700; }
+    .test-row.fail .badge { color: #991b1b; font-weight: 700; }
+    .detail { margin: 6px 0 0; font-size: 12px; white-space: pre-wrap; color: #7f1d1d; }
+    #fixture { display: none; }
+  </style>
+</head>
+<body>
+  <h1>Phase 3 Automated Tests</h1>
+  <div id="results"></div>
+  <div id="fixture"></div>
+
+  <script type="module">
+    import { WHISPER_CONFIG } from '../src/config.js';
+    import { createUIController } from '../src/ui.js';
+    import { test, assertEqual, assertTrue, assertThrows, runTests } from './test-runner.js';
+
+    const fixtureHost = document.getElementById('fixture');
+    let appHtmlTemplate = '';
+
+    async function mountApp(handlers = {}) {
+      if (!appHtmlTemplate) {
+        const res = await fetch('../index.html');
+        assertTrue(res.ok, 'Failed to fetch index.html');
+        const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
+        const main = doc.getElementById('stt-app');
+        assertTrue(Boolean(main), 'index.html must contain #stt-app');
+        appHtmlTemplate = main.outerHTML;
+      }
+      fixtureHost.innerHTML = appHtmlTemplate;
+      const root = fixtureHost.querySelector('#stt-app');
+      return { root, ui: createUIController(root, handlers) };
+    }
+
+    test('populates language and task selects from WHISPER_CONFIG', async () => {
+      const { root, ui } = await mountApp();
+      const langSelect = root.querySelector('[data-role="language"]');
+      const taskSelect = root.querySelector('[data-role="task"]');
+      assertEqual(langSelect.options.length, WHISPER_CONFIG.LANGUAGES.length);
+      assertEqual(taskSelect.options.length, WHISPER_CONFIG.TASKS.length);
+      assertEqual(ui.getOptions().language, 'auto');
+      assertEqual(ui.getOptions().task, 'transcribe');
+    });
+
+    test('transitions all 6 UI states with accurate button flags and labels', async () => {
+      const { root, ui } = await mountApp();
+      const loadBtn = root.querySelector('[data-role="load-btn"]');
+      const recBtn = root.querySelector('[data-role="record-btn"]');
+      const upBtn = root.querySelector('[data-role="upload-btn"]');
+      const prog = root.querySelector('[data-role="progress-wrap"]');
+
+      ui.setState('loading');
+      assertEqual(prog.hidden, false);
+      assertEqual(loadBtn.disabled, true);
+      assertEqual(recBtn.disabled, true);
+      assertEqual(upBtn.disabled, true);
+
+      ui.setDevice('wasm');
+      ui.setState('ready');
+      assertEqual(prog.hidden, true);
+      assertEqual(loadBtn.disabled, true);
+      assertEqual(loadBtn.textContent, 'Model Ready');
+      assertEqual(recBtn.disabled, false);
+      assertEqual(upBtn.disabled, false);
+
+      ui.setState('recording');
+      assertEqual(recBtn.disabled, false);
+      assertEqual(recBtn.textContent, 'Stop Recording');
+      assertEqual(upBtn.disabled, true);
+
+      ui.setState('transcribing');
+      assertEqual(recBtn.disabled, true);
+      assertEqual(upBtn.disabled, true);
+
+      ui.setState('error');
+      assertEqual(recBtn.disabled, false);
+      assertEqual(upBtn.disabled, false);
+
+      await assertThrows(() => ui.setState('invalid-state'), 'Invalid state must throw');
+    });
+
+    test('setProgress() clamps values 0..100 and updates bar width + label', async () => {
+      const { root, ui } = await mountApp();
+      const bar = root.querySelector('[data-role="progress-bar"]');
+      const label = root.querySelector('[data-role="progress-label"]');
+      ui.setProgress(42.4, 'Downloading 42%');
+      assertEqual(bar.style.width, '42.4%');
+      assertEqual(label.textContent, 'Downloading 42%');
+      ui.setProgress(150);
+      assertEqual(bar.style.width, '100%');
+      ui.setProgress(-10);
+      assertEqual(bar.style.width, '0%');
+    });
+
+    test('setTranscript() updates text, timing, and Clear resets state', async () => {
+      const { root, ui } = await mountApp();
+      const copyBtn = root.querySelector('[data-role="copy-btn"]');
+      const clearBtn = root.querySelector('[data-role="clear-btn"]');
+      const meta = root.querySelector('[data-role="meta"]');
+
+      assertEqual(copyBtn.disabled, true);
+      assertEqual(clearBtn.disabled, true);
+
+      ui.setTranscript('Hello world', 1250);
+      assertEqual(ui.getTranscript(), 'Hello world');
+      assertEqual(meta.textContent, 'Transcribed in 1.25s');
+      assertEqual(copyBtn.disabled, false);
+      assertEqual(clearBtn.disabled, false);
+
+      clearBtn.click();
+      assertEqual(ui.getTranscript(), '');
+      assertEqual(copyBtn.disabled, true);
+      assertEqual(clearBtn.disabled, true);
+    });
+
+    test('showError(), clearError(), and click callbacks work accurately', async () => {
+      let loadClicks = 0;
+      let recordClicks = 0;
+      const { root, ui } = await mountApp({
+        onLoad: () => { loadClicks += 1; },
+        onRecordToggle: () => { recordClicks += 1; },
+      });
+      const errBox = root.querySelector('[data-role="error"]');
+      ui.showError('Mic denied');
+      assertEqual(errBox.hidden, false);
+      assertEqual(errBox.textContent, 'Mic denied');
+      ui.clearError();
+      assertEqual(errBox.hidden, true);
+
+      root.querySelector('[data-role="load-btn"]').click();
+      root.querySelector('[data-role="record-btn"]').click();
+      assertEqual(loadClicks, 1);
+      assertEqual(recordClicks, 1);
+    });
+
+    test('src/ui.js has zero imports from audio-capture or whisper-client', async () => {
+      const res = await fetch('../src/ui.js');
+      assertTrue(res.ok, 'Failed to fetch src/ui.js');
+      const code = await res.text();
+      assertEqual(code.includes('audio-capture'), false, 'ui.js must not import audio-capture');
+      assertEqual(code.includes('whisper-client'), false, 'ui.js must not import whisper-client');
+      assertEqual(code.includes('whisper-worker'), false, 'ui.js must not import whisper-worker');
+    });
+
+    await runTests(document.getElementById('results'));
+  </script>
+</body>
+</html>
