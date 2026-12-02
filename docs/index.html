@@ -4,64 +4,141 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Whisper Base — Local Voice to Text</title>
-  <link rel="stylesheet" href="./styles.css" />
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="./landing.css" />
 </head>
 <body>
-  <main id="stt-app" class="app-card" data-state="idle">
-    <header class="app-header">
+  <header class="top-bar">
+    <div class="top-header">
       <div>
-        <h1>Voice to Text</h1>
-        <p class="subtitle">100% browser-side · onnx-community/whisper-base</p>
+        <h1>Local Voice to Text</h1>
+        <p class="top-subtitle">100% browser-side · zero backend · onnx-community/whisper-base</p>
       </div>
-      <div class="badges">
-        <span class="badge status-badge" data-role="status">Idle</span>
-        <span class="badge device-badge" data-role="device">Backend: —</span>
+      <div class="header-meta">
+        <span id="backend-badge" class="backend-badge">Backend: —</span>
+        <button
+          type="button"
+          id="tests-btn"
+          class="tests-trigger"
+          title="Automated Tests"
+          aria-label="Open automated test suites"
+        >
+          ⚙
+        </button>
       </div>
-    </header>
-
-    <div class="progress-wrap" data-role="progress-wrap" hidden>
-      <div class="progress-track">
-        <div class="progress-fill" data-role="progress-bar"></div>
-      </div>
-      <span class="progress-label" data-role="progress-label">0%</span>
     </div>
 
-    <div class="error-banner" data-role="error" role="alert" hidden></div>
+    <nav class="tab-bar" role="tablist" aria-label="Transcription Modes">
+      <button
+        type="button"
+        class="tab-btn"
+        role="tab"
+        data-tab="live"
+        data-src="./live.html"
+        aria-selected="true"
+      >
+        Live (Realtime)
+      </button>
+      <button
+        type="button"
+        class="tab-btn"
+        role="tab"
+        data-tab="recording"
+        data-src="./standard.html"
+        aria-selected="false"
+      >
+        Recording &amp; Upload
+      </button>
+    </nav>
+  </header>
 
-    <section class="controls">
-      <button type="button" class="btn secondary" data-role="load-btn">Load Model</button>
-      <button type="button" class="btn primary" data-role="record-btn">Start Recording</button>
-      <button type="button" class="btn secondary" data-role="upload-btn">Upload Audio</button>
-      <input type="file" accept="audio/*" data-role="file-input" hidden />
-    </section>
-
-    <section class="options">
-      <label class="field">
-        <span>Language</span>
-        <select data-role="language"></select>
-      </label>
-      <label class="field">
-        <span>Task</span>
-        <select data-role="task"></select>
-      </label>
-    </section>
-
-    <section class="output">
-      <div class="output-header">
-        <span class="meta" data-role="meta">No transcript yet</span>
-        <div class="output-actions">
-          <button type="button" class="btn ghost" data-role="copy-btn" disabled>Copy</button>
-          <button type="button" class="btn ghost" data-role="clear-btn" disabled>Clear</button>
-        </div>
-      </div>
-      <textarea
-        data-role="transcript"
-        rows="7"
-        readonly
-        placeholder="Click Start Recording or Upload Audio to transcribe locally..."
-      ></textarea>
-    </section>
+  <main class="frame-shell">
+    <iframe
+      id="mode-frame"
+      src="./live.html"
+      allow="microphone; clipboard-write"
+      title="Voice to Text Workspace"
+    ></iframe>
   </main>
-  <script type="module" src="./src/app.js"></script>
+
+  <dialog id="tests-dialog" class="tests-dialog" aria-labelledby="tests-title">
+    <div class="dialog-header">
+      <h2 id="tests-title">Automated Test Suites</h2>
+      <button type="button" id="tests-close" class="dialog-close" aria-label="Close">×</button>
+    </div>
+    <div class="dialog-body">
+      <h3>Live Mode</h3>
+      <ul class="test-links">
+        <li><a href="./tests/live-phase1-audio.test.html" target="_blank" rel="noopener">Live Phase 1 — Audio Worklet &amp; RMS VAD</a></li>
+        <li><a href="./tests/live-phase2-session.test.html" target="_blank" rel="noopener">Live Phase 2 — Session Engine &amp; Worker</a></li>
+        <li><a href="./tests/live-phase3-app.test.html" target="_blank" rel="noopener">Live Phase 3 — UI, App &amp; Line Audit</a></li>
+      </ul>
+      <h3>Standard Mode</h3>
+      <ul class="test-links">
+        <li><a href="./tests/phase1-audio.test.html" target="_blank" rel="noopener">Phase 1 — Config &amp; Audio Capture</a></li>
+        <li><a href="./tests/phase2-whisper.test.html" target="_blank" rel="noopener">Phase 2 — Whisper Worker &amp; Client</a></li>
+        <li><a href="./tests/phase3-ui.test.html" target="_blank" rel="noopener">Phase 3 — Decoupled UI</a></li>
+        <li><a href="./tests/phase4-integration.test.html" target="_blank" rel="noopener">Phase 4 — End-to-End Integration</a></li>
+      </ul>
+    </div>
+  </dialog>
+
+  <script type="module">
+    const badge = document.getElementById('backend-badge');
+    const frame = document.getElementById('mode-frame');
+    const tabs = [...document.querySelectorAll('.tab-btn')];
+    const testsBtn = document.getElementById('tests-btn');
+    const testsDialog = document.getElementById('tests-dialog');
+    const testsClose = document.getElementById('tests-close');
+    let activeTab = 'live';
+
+    async function detectBackend() {
+      if (!navigator.gpu) return 'wasm';
+      try {
+        const adapter = await navigator.gpu.requestAdapter();
+        return adapter ? 'webgpu' : 'wasm';
+      } catch {
+        return 'wasm';
+      }
+    }
+
+    function selectTab(tabName, updateHash = true) {
+      const target = tabs.find((btn) => btn.dataset.tab === tabName) || tabs[0];
+      const nextTab = target.dataset.tab;
+      for (const btn of tabs) {
+        btn.setAttribute('aria-selected', String(btn.dataset.tab === nextTab));
+      }
+      if (activeTab !== nextTab || !frame.getAttribute('src')) {
+        activeTab = nextTab;
+        frame.src = target.dataset.src;
+      }
+      if (updateHash && location.hash !== `#${nextTab}`) {
+        history.replaceState(null, '', `#${nextTab}`);
+      }
+    }
+
+    for (const btn of tabs) {
+      btn.addEventListener('click', () => selectTab(btn.dataset.tab, true));
+    }
+
+    window.addEventListener('hashchange', () => {
+      selectTab(location.hash.slice(1) || 'live', false);
+    });
+
+    if (location.hash === '#recording') {
+      selectTab('recording', false);
+    }
+
+    testsBtn.addEventListener('click', () => testsDialog.showModal());
+    testsClose.addEventListener('click', () => testsDialog.close());
+    testsDialog.addEventListener('click', (e) => {
+      if (e.target === testsDialog) testsDialog.close();
+    });
+
+    detectBackend().then((device) => {
+      badge.dataset.device = device;
+      badge.textContent = `Backend: ${device.toUpperCase()}`;
+    });
+  </script>
 </body>
 </html>

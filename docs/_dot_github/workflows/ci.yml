@@ -1,0 +1,38 @@
+name: CI — Browser & Realtime Speech Tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install TTS engine (espeak-ng) for real speech fixture
+        run: sudo apt-get update && sudo apt-get install -y espeak-ng
+
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('ci/package.json') }}
+
+      - name: Install Playwright & Chromium
+        run: |
+          npm --prefix ci install --no-audit --no-fund
+          ./ci/node_modules/.bin/playwright install --with-deps chromium
+
+      - name: Run full browser & realtime E2E test suite
+        env:
+          CI_SKIP_BROWSER_INSTALL: "1"
+        run: bash ./ci/run.sh

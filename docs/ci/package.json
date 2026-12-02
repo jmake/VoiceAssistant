@@ -1,0 +1,12 @@
+{
+  "name": "whisper-stt-ci",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node run-ci.mjs",
+    "test:realtime": "node run-ci.mjs --realtime-only"
+  },
+  "devDependencies": {
+    "playwright": "1.50.0"
+  }
+}

@@ -34,7 +34,7 @@
 
     async function mountFixture(deps = {}) {
       if (!appHtml) {
-        const res = await fetch('../index.html');
+        const res = await fetch('../standard.html');
         const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
         const main = doc.getElementById('stt-app');
         main.dataset.manualBoot = 'true';

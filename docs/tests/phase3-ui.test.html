@@ -32,11 +32,11 @@
 
     async function mountApp(handlers = {}) {
       if (!appHtmlTemplate) {
-        const res = await fetch('../index.html');
-        assertTrue(res.ok, 'Failed to fetch index.html');
+        const res = await fetch('../standard.html');
+        assertTrue(res.ok, 'Failed to fetch standard.html');
         const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
         const main = doc.getElementById('stt-app');
-        assertTrue(Boolean(main), 'index.html must contain #stt-app');
+        assertTrue(Boolean(main), 'standard.html must contain #stt-app');
         appHtmlTemplate = main.outerHTML;
       }
       fixtureHost.innerHTML = appHtmlTemplate;

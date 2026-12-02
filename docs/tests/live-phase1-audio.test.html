@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Live Phase 1 Tests — Stream Audio &amp; RMS VAD</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 780px; margin: 24px auto; padding: 0 16px; }
+    .test-summary { font-weight: 700; padding: 10px 12px; border-radius: 6px; margin-bottom: 12px; background: #eee; }
+    .test-summary[data-status="pass"] { background: #d1fae5; color: #065f46; }
+    .test-summary[data-status="fail"] { background: #fee2e2; color: #991b1b; }
+    .test-list { list-style: none; padding: 0; display: grid; gap: 8px; }
+    .test-row { padding: 8px 10px; border-radius: 6px; border: 1px solid #ddd; }
+    .test-row.pass .badge { color: #065f46; font-weight: 700; }
+    .test-row.fail .badge { color: #991b1b; font-weight: 700; }
+    .detail { margin: 6px 0 0; font-size: 12px; white-space: pre-wrap; color: #7f1d1d; }
+    .manual { margin-top: 24px; padding-top: 16px; border-top: 1px solid #ddd; }
+    .meter-track { height: 10px; background: #e5e7eb; border-radius: 999px; overflow: hidden; margin: 8px 0; }
+    .meter-fill { height: 100%; width: 0%; background: #10b981; transition: width 60ms linear; }
+  </style>
+</head>
+<body>
+  <h1>Live Phase 1 Automated Tests</h1>
+  <div id="results"></div>
+
+  <section class="manual">
+    <h2>Optional Live Mic Worklet Check</h2>
+    <button id="mic-btn">Monitor Live Mic (3s)</button>
+    <div class="meter-track"><div id="meter" class="meter-fill"></div></div>
+    <p id="mic-out">Idle</p>
+  </section>
+
+  <script type="module">
+    import { computeRms, downsampleLinear, createUtteranceBuffer, createLiveAudio } from '../src-live/live-audio.js';
+    import { test, assertEqual, assertTrue, assertApprox, assertThrows, runTests } from './test-runner.js';
+
+    function makeTone(durationSec, sampleRate, amp = 0.5, freq = 440) {
+      const len = Math.round(durationSec * sampleRate);
+      const out = new Float32Array(len);
+      for (let i = 0; i < len; i += 1) {
+        out[i] = Math.sin((2 * Math.PI * freq * i) / sampleRate) * amp;
+      }
+      return out;
+    }
+
+    test('computeRms returns 0 for silence and accurate RMS for sine tone', () => {
+      assertEqual(computeRms(new Float32Array(100)), 0);
+      const tone = makeTone(0.25, 16000, 1.0, 440);
+      assertApprox(computeRms(tone), Math.SQRT1_2, 0.01);
+    });
+
+    test('downsampleLinear converts 48 kHz sine wave to 16 kHz preserving RMS', () => {
+      const src = makeTone(0.5, 48000, 0.5, 440);
+      const out = downsampleLinear(src, 48000, 16000);
+      assertTrue(out instanceof Float32Array);
+      assertEqual(out.length, 8000);
+      assertApprox(computeRms(out), computeRms(src), 0.02);
+    });
+
+    test('createUtteranceBuffer ignores silence and commits after silenceMs', () => {
+      const commits = [];
+      const buf = createUtteranceBuffer({
+        sampleRate: 16000,
+        rmsThreshold: 0.02,
+        silenceMs: 400,
+        minSpeechMs: 200,
+        preRollMs: 100,
+        onCommit: (pcm) => commits.push(pcm),
+      });
+      const quiet = new Float32Array(1600); // 100 ms
+      const speech = makeTone(0.1, 16000, 0.2);
+
+      buf.push(quiet);
+      buf.push(quiet);
+      assertEqual(buf.getSnapshot().length, 0, 'Silence must not produce snapshot');
+
+      buf.push(speech);
+      buf.push(speech);
+      buf.push(speech);
+      assertTrue(buf.getSnapshot().length >= 4800, 'Active speech should populate snapshot');
+      assertEqual(commits.length, 0);
+
+      for (let i = 0; i < 4; i += 1) buf.push(quiet);
+      assertEqual(commits.length, 1, 'Expected commit after 400ms silence');
+      assertTrue(commits[0].length >= 4800 + 1600, 'Commit must include pre-roll + speech');
+      assertEqual(buf.getSnapshot().length, 0, 'Buffer must reset after commit');
+    });
+
+    test('createUtteranceBuffer forces commit at maxWindowSec', () => {
+      const commits = [];
+      const buf = createUtteranceBuffer({
+        sampleRate: 16000,
+        rmsThreshold: 0.02,
+        maxWindowSec: 0.5,
+        minSpeechMs: 100,
+        onCommit: (pcm) => commits.push(pcm),
+      });
+      const speech = makeTone(0.2, 16000, 0.3);
+      buf.push(speech);
+      buf.push(speech);
+      buf.push(speech);
+      assertEqual(commits.length, 1, 'Must commit once maxWindowSec is exceeded');
+    });
+
+    test('createLiveAudio captures worklet frames, fires onLevel, flushes on stop, and stops tracks', async () => {
+      let stoppedTracks = 0;
+      let closedCtx = false;
+      let capturedPort = null;
+      const levels = [];
+      const commits = [];
+
+      class MockAudioContext {
+        constructor() {
+          this.sampleRate = 48000;
+          this.state = 'running';
+          this.destination = {};
+          this.audioWorklet = { addModule: async () => {} };
+        }
+        createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+        createGain() { return { gain: { value: 1 }, connect() {}, disconnect() {} }; }
+        async close() { closedCtx = true; }
+      }
+      class MockWorkletNode {
+        constructor() {
+          this.port = { onmessage: null };
+          capturedPort = this.port;
+        }
+        connect() {}
+        disconnect() {}
+      }
+
+      const live = createLiveAudio({
+        mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop: () => { stoppedTracks += 1; } }] }) },
+        AudioContextClass: MockAudioContext,
+        AudioWorkletNodeClass: MockWorkletNode,
+        bufferOptions: { rmsThreshold: 0.02, minSpeechMs: 150, silenceMs: 1000 },
+        onLevel: (rms) => levels.push(rms),
+        onCommit: (pcm) => commits.push(pcm),
+      });
+
+      await live.start();
+      assertEqual(live.isActive(), true);
+      await assertThrows(() => live.start(), 'Double start must throw');
+
+      capturedPort.onmessage({ data: { samples: makeTone(0.25, 48000, 0.3) } });
+      assertTrue(levels.length === 1 && levels[0] > 0.1, 'onLevel must fire with speech RMS');
+      assertApprox(live.getSnapshot().length, 4000, 10);
+
+      const flushed = await live.stop();
+      assertEqual(live.isActive(), false);
+      assertEqual(stoppedTracks, 1, 'Mic track must be stopped');
+      assertEqual(closedCtx, true, 'AudioContext must close');
+      assertEqual(commits.length, 1, 'stop() must flush pending speech');
+      assertApprox(flushed.length, 4000, 10);
+    });
+
+    await runTests(document.getElementById('results'));
+
+    const micBtn = document.getElementById('mic-btn');
+    const micOut = document.getElementById('mic-out');
+    const meter = document.getElementById('meter');
+    micBtn.addEventListener('click', async () => {
+      micBtn.disabled = true;
+      let commits = 0;
+      const live = createLiveAudio({
+        onLevel: (rms) => { meter.style.width = `${Math.min(100, Math.round(rms * 400))}%`; },
+        onCommit: () => { commits += 1; },
+      });
+      try {
+        micOut.textContent = 'Listening for 3s...';
+        await live.start();
+        await new Promise((r) => setTimeout(r, 3000));
+        const finalPcm = await live.stop();
+        meter.style.width = '0%';
+        micOut.textContent = `Done. Commits=${commits}, final flush=${finalPcm.length} samples @ 16 kHz.`;
+      } catch (err) {
+        micOut.textContent = `Error: ${err.message}`;
+      } finally {
+        micBtn.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>
