@@ -35,4 +35,7 @@ jobs:
       - name: Run full browser & realtime E2E test suite
         env:
           CI_SKIP_BROWSER_INSTALL: "1"
-        run: bash ./ci/run.sh
+        run: |
+          cd docs 
+          ls -la 
+          bash ./ci/run.sh
