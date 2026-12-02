@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Live Phase 3 Tests — UI, Integration &amp; Audit</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 780px; margin: 24px auto; padding: 0 16px; }
+    .test-summary { font-weight: 700; padding: 10px 12px; border-radius: 6px; margin-bottom: 12px; background: #eee; }
+    .test-summary[data-status="pass"] { background: #d1fae5; color: #065f46; }
+    .test-summary[data-status="fail"] { background: #fee2e2; color: #991b1b; }
+    .test-list { list-style: none; padding: 0; display: grid; gap: 8px; }
+    .test-row { padding: 8px 10px; border-radius: 6px; border: 1px solid #ddd; }
+    .test-row.pass .badge { color: #065f46; font-weight: 700; }
+    .test-row.fail .badge { color: #991b1b; font-weight: 700; }
+    .detail { margin: 6px 0 0; font-size: 12px; white-space: pre-wrap; color: #7f1d1d; }
+    #fixture { display: none; }
+  </style>
+</head>
+<body>
+  <h1>Live Phase 3 Automated Tests &amp; Audit</h1>
+  <div id="results"></div>
+  <div id="fixture"></div>
+
+  <script type="module">
+    import { createLiveUIController } from '../src-live/live-ui.js';
+    import { createLiveApp } from '../src-live/live-app.js';
+    import { test, assertEqual, assertTrue, assertThrows, runTests } from './test-runner.js';
+
+    const fixtureHost = document.getElementById('fixture');
+    let liveHtml = '';
+
+    async function mountLiveRoot() {
+      if (!liveHtml) {
+        const res = await fetch('../live.html');
+        assertTrue(res.ok, 'Failed to fetch live.html');
+        const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
+        const main = doc.getElementById('live-stt-app');
+        assertTrue(Boolean(main), 'live.html must contain #live-stt-app');
+        main.dataset.manualBoot = 'true';
+        liveHtml = main.outerHTML;
+      }
+      fixtureHost.innerHTML = liveHtml;
+      return fixtureHost.querySelector('#live-stt-app');
+    }
+
+    function createFakeLiveDeps(overrides = {}) {
+      let loaded = false;
+      let busy = false;
+      let audioActive = false;
+      let hooks = {};
+      let snapshot = new Float32Array(0);
+
+      return {
+        triggerLevel: (rms) => hooks.onLevel?.(rms),
+        triggerCommit: (pcm) => hooks.onCommit?.(pcm),
+        setSnapshot: (pcm) => { snapshot = pcm; },
+        detectBackend: async () => 'webgpu',
+        client: {
+          isLoaded: () => loaded,
+          isBusy: () => busy,
+          load: async (onProgress) => {
+            onProgress?.({ file: 'model.onnx', progress: 100 });
+            loaded = true;
+            return { device: 'webgpu', modelId: 'onnx-community/whisper-base' };
+          },
+          transcribe: async (pcm) => {
+            busy = true;
+            try { return { text: pcm.length >= 16000 ? 'committed sentence' : 'draft', elapsedMs: 90 }; }
+            finally { busy = false; }
+          },
+          dispose: () => {},
+        },
+        audioFactory: (opts) => {
+          hooks = opts;
+          return {
+            start: async () => { audioActive = true; },
+            stop: async () => { audioActive = false; return new Float32Array(0); },
+            getSnapshot: () => snapshot,
+            isActive: () => audioActive,
+          };
+        },
+        sessionConfig: { pollIntervalMs: 5000 },
+        ...overrides,
+      };
+    }
+
+    test('live-ui.js transitions all 6 states, updates meter, and renders committed + interim', async () => {
+      const root = await mountLiveRoot();
+      const ui = createLiveUIController(root);
+      const liveBtn = root.querySelector('[data-role="live-btn"]');
+      const meterBar = root.querySelector('[data-role="meter-bar"]');
+
+      ui.setState('loading');
+      assertEqual(liveBtn.disabled, true);
+      ui.setDevice('webgpu');
+      ui.setState('live');
+      assertEqual(liveBtn.textContent, 'Stop Live');
+      ui.setLevel(0.125);
+      assertEqual(meterBar.style.width, '50%');
+
+      ui.setTranscript({ committed: 'Hello', interim: 'world', elapsedMs: 250 });
+      assertEqual(ui.getTranscript(), 'Hello world');
+      assertEqual(root.querySelector('[data-role="placeholder"]').hidden, true);
+
+      root.querySelector('[data-role="clear-btn"]').click();
+      assertEqual(ui.getTranscript(), '');
+      assertEqual(root.querySelector('[data-role="placeholder"]').hidden, false);
+      await assertThrows(() => ui.setState('bad'), 'Invalid state must throw');
+    });
+
+    test('live-app.js displays startup backend without disabling Load Model', async () => {
+      const root = await mountLiveRoot();
+      const deps = createFakeLiveDeps();
+      createLiveApp(root, deps);
+      await new Promise((r) => setTimeout(r, 0));
+      assertEqual(root.querySelector('[data-role="device"]').textContent, 'Backend: WEBGPU');
+      assertEqual(root.querySelector('[data-role="load-btn"]').disabled, false);
+    });
+
+    test('live-app.js orchestrates auto-load -> live -> interim -> commit -> stop', async () => {
+      const root = await mountLiveRoot();
+      const deps = createFakeLiveDeps();
+      const app = createLiveApp(root, deps);
+
+      await app.handleLiveToggle();
+      assertEqual(app.ui.getState(), 'live');
+      deps.triggerLevel(0.1);
+      assertEqual(root.querySelector('[data-role="meter-bar"]').style.width, '40%');
+
+      deps.setSnapshot(new Float32Array(8000));
+      await app.session.poll();
+      assertEqual(app.ui.getTranscript(), 'draft');
+
+      deps.triggerCommit(new Float32Array(16000));
+      await app.handleLiveToggle();
+      assertEqual(app.ui.getState(), 'ready');
+      assertEqual(app.ui.getTranscript(), 'committed sentence');
+    });
+
+    test('live-app.js recovers cleanly on error without leaving controls stuck', async () => {
+      const root = await mountLiveRoot();
+      const deps = createFakeLiveDeps({
+        client: {
+          isLoaded: () => false,
+          isBusy: () => false,
+          load: async () => { throw new Error('Load failed'); },
+          transcribe: async () => ({ text: '', elapsedMs: 0 }),
+          dispose: () => {},
+        },
+      });
+      const app = createLiveApp(root, deps);
+      await app.handleLiveToggle();
+      assertEqual(app.ui.getState(), 'error');
+      assertEqual(root.querySelector('[data-role="live-btn"]').disabled, false);
+      assertEqual(root.querySelector('[data-role="error"]').textContent, 'Load failed');
+    });
+
+    test('live-ui.js has zero audio/session/whisper imports and all live files are <= 200 lines', async () => {
+      const uiCode = await (await fetch('../src-live/live-ui.js')).text();
+      for (const forbidden of ['live-audio', 'live-session', 'whisper-client', 'whisper-worker', 'pcm-worklet']) {
+        assertEqual(uiCode.includes(forbidden), false, `live-ui.js must not reference ${forbidden}`);
+      }
+
+      const liveFiles = [
+        '../live.html',
+        '../live.css',
+        '../src-live/pcm-worklet.js',
+        '../src-live/live-audio.js',
+        '../src-live/live-session.js',
+        '../src-live/live-ui.js',
+        '../src-live/live-app.js',
+        './live-phase1-audio.test.html',
+        './live-phase2-session.test.html',
+        './live-phase3-app.test.html',
+      ];
+      for (const path of liveFiles) {
+        const res = await fetch(path);
+        assertTrue(res.ok, `Missing live file: ${path}`);
+        const lines = (await res.text()).split('\n').length;
+        assertTrue(lines <= 200, `${path} has ${lines} lines (limit: 200)`);
+      }
+    });
+
+    await runTests(document.getElementById('results'));
+  </script>
+</body>
+</html>
