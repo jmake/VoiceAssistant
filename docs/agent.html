@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Voice Deep Agent — Local Whisper + LangChain</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./live.css" />
+  <link rel="stylesheet" href="./agent.css" />
+</head>
+<body>
+  <main id="voice-agent-app" class="app-card agent-card" data-state="idle">
+    <header class="app-header">
+      <div>
+        <h1>Voice Deep Agent</h1>
+        <p class="subtitle">
+          Local Whisper STT · Deep Agents SSE ·
+          <a class="mode-link" href="./live.html">Live STT</a> ·
+          <a class="mode-link" href="./standard.html">Standard</a>
+        </p>
+      </div>
+      <div class="badges">
+        <span class="badge status-badge" data-role="status">Idle</span>
+        <span class="badge device-badge" data-role="device">Backend: —</span>
+        <span class="badge agent-badge" data-role="agent-status" data-agent="checking">Agent: checking…</span>
+      </div>
+    </header>
+
+    <div class="progress-wrap" data-role="progress-wrap" hidden>
+      <div class="progress-track">
+        <div class="progress-fill" data-role="progress-bar"></div>
+      </div>
+      <span class="progress-label" data-role="progress-label">0%</span>
+    </div>
+
+    <div class="error-banner" data-role="error" role="alert" hidden></div>
+
+    <section class="controls">
+      <button type="button" class="btn secondary" data-role="load-btn">Load Model</button>
+      <button type="button" class="btn primary" data-role="live-btn">Start Live</button>
+      <button type="button" class="btn secondary" data-role="cancel-btn" disabled>Cancel Turn</button>
+      <button type="button" class="btn secondary" data-role="mute-btn" aria-pressed="false">TTS: On</button>
+      <button type="button" class="btn ghost" data-role="clear-btn">Clear</button>
+    </section>
+
+    <section class="meter-wrap">
+      <div class="meter-header">
+        <span>Mic Level</span>
+        <span data-role="meter-label">0%</span>
+      </div>
+      <div class="meter-track">
+        <div class="meter-fill" data-role="meter-bar"></div>
+      </div>
+    </section>
+
+    <section class="options">
+      <label class="field">
+        <span>Language</span>
+        <select data-role="language"></select>
+      </label>
+      <label class="field">
+        <span>Agent Backend URL</span>
+        <input type="url" class="text-input" data-role="backend-url" value="http://127.0.0.1:8000" />
+      </label>
+    </section>
+
+    <section class="output">
+      <div class="output-header">
+        <span class="meta">Live Transcript</span>
+        <div class="activity-pills" data-role="activity-pills" aria-live="polite"></div>
+      </div>
+      <div class="transcript-box transcript-strip" data-role="transcript-box" aria-live="polite">
+        <span class="placeholder-text" data-role="placeholder">Click Start Live to speak, or type below…</span>
+        <span class="committed-text" data-role="committed"></span>
+        <span class="interim-text" data-role="interim"></span>
+      </div>
+    </section>
+
+    <section class="chat-section">
+      <div class="output-header">
+        <span class="meta">Conversation</span>
+        <span class="meta" data-role="thread-meta"></span>
+      </div>
+      <div class="chat-feed" data-role="chat-feed" aria-live="polite">
+        <div class="chat-empty" data-role="chat-empty">No messages yet.</div>
+      </div>
+      <form class="text-composer" data-role="text-form">
+        <input
+          type="text"
+          class="text-input"
+          data-role="text-input"
+          placeholder="Type a message fallback and press Enter…"
+          autocomplete="off"
+        />
+        <button type="submit" class="btn primary" data-role="send-btn">Send</button>
+      </form>
+    </section>
+  </main>
+  <script type="module" src="./src-agent/agent-app.js"></script>
+</body>
+</html>

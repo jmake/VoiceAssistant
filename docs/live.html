@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Whisper Base — Live Voice to Text</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./live.css" />
+</head>
+<body>
+  <main id="live-stt-app" class="app-card" data-state="idle">
+    <header class="app-header">
+      <div>
+        <h1>Live Voice to Text</h1>
+        <p class="subtitle">
+          100% browser-side · realtime · onnx-community/whisper-base ·
+          <a class="mode-link" href="./standard.html">Standard Mode</a>
+        </p>
+      </div>
+      <div class="badges">
+        <span class="badge status-badge" data-role="status">Idle</span>
+        <span class="badge device-badge" data-role="device">Backend: —</span>
+      </div>
+    </header>
+
+    <div class="progress-wrap" data-role="progress-wrap" hidden>
+      <div class="progress-track">
+        <div class="progress-fill" data-role="progress-bar"></div>
+      </div>
+      <span class="progress-label" data-role="progress-label">0%</span>
+    </div>
+
+    <div class="error-banner" data-role="error" role="alert" hidden></div>
+
+    <section class="controls">
+      <button type="button" class="btn secondary" data-role="load-btn">Load Model</button>
+      <button type="button" class="btn primary" data-role="live-btn">Start Live</button>
+    </section>
+
+    <section class="meter-wrap">
+      <div class="meter-header">
+        <span>Mic Level</span>
+        <span data-role="meter-label">0%</span>
+      </div>
+      <div class="meter-track">
+        <div class="meter-fill" data-role="meter-bar"></div>
+      </div>
+    </section>
+
+    <section class="options">
+      <label class="field">
+        <span>Language</span>
+        <select data-role="language"></select>
+      </label>
+      <label class="field">
+        <span>Task</span>
+        <select data-role="task"></select>
+      </label>
+    </section>
+
+    <section class="output">
+      <div class="output-header">
+        <span class="meta" data-role="meta">No transcript yet</span>
+        <div class="output-actions">
+          <button type="button" class="btn ghost" data-role="copy-btn" disabled>Copy</button>
+          <button type="button" class="btn ghost" data-role="clear-btn" disabled>Clear</button>
+        </div>
+      </div>
+      <div class="transcript-box" data-role="transcript-box" aria-live="polite">
+        <span class="placeholder-text" data-role="placeholder">Click Start Live and begin speaking...</span>
+        <span class="committed-text" data-role="committed"></span>
+        <span class="interim-text" data-role="interim"></span>
+      </div>
+    </section>
+  </main>
+  <script type="module" src="./src-live/live-app.js"></script>
+</body>
+</html>

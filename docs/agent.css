@@ -1,0 +1,149 @@
+.agent-card {
+  max-width: 820px;
+}
+
+.agent-badge[data-agent="ok"] {
+  border-color: var(--success);
+  color: var(--success);
+}
+
+.agent-badge[data-agent="busy"] {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+
+.agent-badge[data-agent="offline"] {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.text-input {
+  width: 100%;
+  background: #0f172a;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 0.9rem;
+  font-family: inherit;
+}
+
+.text-input:focus {
+  outline: none;
+  border-color: var(--primary);
+}
+
+.transcript-strip {
+  min-height: 64px;
+  max-height: 110px;
+}
+
+.activity-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+.activity-pill {
+  font-size: 0.74rem;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: #0f172a;
+  color: var(--muted);
+}
+
+.activity-pill[data-kind="tool"][data-state="start"] {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+
+.activity-pill[data-kind="subagent"][data-state="start"] {
+  border-color: var(--primary);
+  color: #93c5fd;
+}
+
+.activity-pill[data-state="end"] {
+  border-color: var(--success);
+  color: var(--success);
+}
+
+.chat-section {
+  display: grid;
+  gap: 10px;
+}
+
+.chat-feed {
+  min-height: 220px;
+  max-height: 400px;
+  overflow-y: auto;
+  background: #0f172a;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.chat-empty {
+  color: var(--muted);
+  font-size: 0.88rem;
+}
+
+.chat-msg {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  display: grid;
+  gap: 6px;
+  max-width: 92%;
+}
+
+.chat-msg.user {
+  align-self: flex-end;
+  background: rgba(59, 130, 246, 0.16);
+  border-color: rgba(59, 130, 246, 0.45);
+}
+
+.chat-msg.assistant {
+  align-self: flex-start;
+  background: #162235;
+}
+
+.chat-role {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.chat-body {
+  font-size: 0.94rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.chat-turn-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.text-composer {
+  display: flex;
+  gap: 8px;
+}
+
+.text-composer .text-input {
+  flex: 1;
+}
+
+.btn[aria-pressed="true"] {
+  border-color: var(--warn);
+  color: var(--warn);
+}

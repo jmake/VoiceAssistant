@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Agent Phase 2 Tests — Voice Bridge, SSE Client & TTS</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 780px; margin: 24px auto; padding: 0 16px; }
+    .test-summary { font-weight: 700; padding: 10px 12px; border-radius: 6px; margin-bottom: 12px; background: #eee; }
+    .test-summary[data-status="pass"] { background: #d1fae5; color: #065f46; }
+    .test-summary[data-status="fail"] { background: #fee2e2; color: #991b1b; }
+    .test-list { list-style: none; padding: 0; display: grid; gap: 8px; }
+    .test-row { padding: 8px 10px; border-radius: 6px; border: 1px solid #ddd; }
+    .test-row.pass .badge { color: #065f46; font-weight: 700; }
+    .test-row.fail .badge { color: #991b1b; font-weight: 700; }
+    .detail { margin: 6px 0 0; font-size: 12px; white-space: pre-wrap; color: #7f1d1d; }
+  </style>
+</head>
+<body>
+  <h1>Agent Phase 2 Unit &amp; Audit Tests</h1>
+  <div id="results"></div>
+
+  <script type="module">
+    import { createVoiceBridge, extractCommittedDelta } from '../src-agent/voice-bridge.js';
+    import { createAgentClient, createSseParser } from '../src-agent/agent-client.js';
+    import { createTtsPlayer, sanitizeSpeechText } from '../src-agent/tts-player.js';
+    import { test, assertEqual, assertTrue, runTests } from './test-runner.js';
+
+    function makeStreamResponse(chunks) {
+      const enc = new TextEncoder();
+      let i = 0;
+      return {
+        ok: true,
+        status: 200,
+        body: {
+          getReader() {
+            return {
+              async read() {
+                if (i >= chunks.length) return { value: undefined, done: true };
+                return { value: enc.encode(chunks[i++]), done: false };
+              },
+            };
+          },
+        },
+      };
+    }
+
+    test('voice-bridge ignores interim updates, emits exact deltas, and enforces TTS cooldown', async () => {
+      assertEqual(extractCommittedDelta('hello', 'hello world'), 'world');
+      let clock = 1000;
+      const utterances = [];
+      let updateCb = null;
+
+      const bridge = createVoiceBridge({
+        now: () => clock,
+        cooldownMs: 500,
+        client: { isLoaded: () => true, isBusy: () => false, load: async () => ({ device: 'wasm' }) },
+        audioFactory: () => ({ start: async () => {}, stop: async () => new Float32Array(0), getSnapshot: () => new Float32Array(0), isActive: () => false }),
+        sessionFactory: ({ callbacks }) => {
+          updateCb = callbacks.onUpdate;
+          return { start: async () => {}, stop: async () => ({}), reset: () => {}, enqueueCommit: () => {}, isRunning: () => true, getTranscript: () => ({ committed: '', interim: '' }) };
+        },
+        onUtterance: (u) => utterances.push(u),
+      });
+
+      await bridge.start();
+      updateCb({ committed: '', interim: 'hel' });
+      assertEqual(utterances.length, 0, 'Interim must not trigger utterance');
+
+      updateCb({ committed: 'hello world', interim: '' });
+      assertEqual(utterances[0], 'hello world');
+
+      bridge.setSuppressed(true);
+      updateCb({ committed: 'hello world echo line', interim: '' });
+      bridge.setSuppressed(false);
+      clock += 200; // still inside 500ms cooldown
+      updateCb({ committed: 'hello world echo line late echo', interim: '' });
+      assertEqual(utterances.length, 1, 'TTS active and cooldown commits must be suppressed');
+
+      clock += 400; // past cooldown
+      updateCb({ committed: 'hello world echo line late echo real next', interim: '' });
+      assertEqual(utterances.length, 2);
+      assertEqual(utterances[1], 'real next');
+    });
+
+    test('agent-client parses split SSE chunks and forwards X-Agent-Token', async () => {
+      const seenHeaders = [];
+      const events = [];
+      const client = createAgentClient({
+        baseUrl: 'http://127.0.0.1:8000',
+        apiToken: 'tok-123',
+        threadId: 'thr-1',
+        fetchImpl: async (_url, init) => {
+          seenHeaders.push(init.headers);
+          return makeStreamResponse([
+            'event: status\ndata: {"kind":"tool","name":"mcp_',
+            'ping","state":"start"}\n\nevent: token\ndata: {"text":"Hi "}\n\n',
+            'event: token\ndata: {"text":"there."}\n\nevent: done\ndata: {"thread_id":"thr-1"}\n\n',
+          ]);
+        },
+        callbacks: {
+          onStatus: (s) => events.push(['status', s.name, s.state]),
+          onToken: (t) => events.push(['token', t]),
+          onDone: (d) => events.push(['done', d.thread_id]),
+        },
+      });
+
+      const res = await client.send('hello');
+      assertEqual(seenHeaders[0]['X-Agent-Token'], 'tok-123');
+      assertEqual(res.text, 'Hi there.');
+      assertEqual(events[0][0], 'status');
+      assertEqual(events[0][1], 'mcp_ping');
+      assertEqual(events[events.length - 1][0], 'done');
+    });
+
+    test('agent-client supports queue serialization and AbortController cancel', async () => {
+      const order = [];
+      let releaseFirst;
+      const client = createAgentClient({
+        policy: 'queue',
+        fetchImpl: async (_url, init) => {
+          const msg = JSON.parse(init.body).message;
+          order.push(`start:${msg}`);
+          if (msg === 'first') {
+            await new Promise((resolve, reject) => {
+              releaseFirst = resolve;
+              init.signal.addEventListener('abort', () => reject(Object.assign(new Error('Aborted'), { name: 'AbortError' })));
+            });
+          }
+          order.push(`end:${msg}`);
+          return makeStreamResponse([`event: token\ndata: {"text":"${msg}"}\n\nevent: done\ndata: {}\n\n`]);
+        },
+      });
+
+      const p1 = client.send('first');
+      const p2 = client.send('second');
+      assertEqual(client.getQueueLength(), 1);
+      releaseFirst();
+      const [r1, r2] = await Promise.all([p1, p2]);
+      assertEqual(r1.text, 'first');
+      assertEqual(r2.text, 'second');
+      assertEqual(order.join(','), 'start:first,end:first,start:second,end:second');
+
+      // Abort in-flight turn
+      const pAbort = client.send('first');
+      client.cancel();
+      const rAbort = await pAbort;
+      assertEqual(rAbort.cancelled, true);
+    });
+
+    test('tts-player strips markdown, flushes on done, and cancels on mute/cancel', () => {
+      assertEqual(sanitizeSpeechText('**Hi** `code` ```js\nconst x=1;\n``` [link](https://x)'), 'Hi code link');
+      const spoken = [];
+      const states = [];
+      let cancels = 0;
+      const synth = {
+        speak(u) { spoken.push(u); },
+        cancel() { cancels += 1; },
+      };
+      class FakeUtterance { constructor(text) { this.text = text; } }
+
+      const tts = createTtsPlayer({ synth, UtteranceClass: FakeUtterance, onSpeakingChange: (s) => states.push(s) });
+      tts.pushToken('**Hello** world. Next ');
+      assertEqual(spoken.length, 1);
+      assertEqual(spoken[0].text, 'Hello world.');
+      assertEqual(states[0], true);
+
+      tts.pushToken('sentence without period');
+      tts.flush();
+      spoken[0].onend();
+      assertEqual(spoken.length, 2);
+      assertEqual(spoken[1].text, 'Next sentence without period');
+
+      tts.setMuted(true);
+      assertTrue(cancels >= 1, 'Mute must call speechSynthesis.cancel()');
+      assertEqual(tts.isSpeaking(), false);
+    });
+
+    await runTests(document.getElementById('results'));
+  </script>
+</body>
+</html>

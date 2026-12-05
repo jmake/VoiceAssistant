@@ -1,0 +1,75 @@
+.mode-link {
+  color: var(--primary);
+  text-decoration: none;
+}
+
+.mode-link:hover {
+  text-decoration: underline;
+}
+
+.app-card[data-state="live"] .status-badge {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.app-card[data-state="stopping"] .status-badge {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+
+.app-card[data-state="live"] .btn.primary {
+  background: var(--danger);
+}
+
+.meter-wrap {
+  display: grid;
+  gap: 6px;
+}
+
+.meter-header {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.meter-track {
+  height: 8px;
+  background: #0f172a;
+  border-radius: 999px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+
+.meter-fill {
+  height: 100%;
+  width: 0%;
+  background: var(--success);
+  transition: width 60ms linear;
+}
+
+.transcript-box {
+  min-height: 170px;
+  max-height: 360px;
+  overflow-y: auto;
+  background: #0f172a;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+  font-size: 0.96rem;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+
+.placeholder-text {
+  color: var(--muted);
+}
+
+.committed-text {
+  color: var(--text);
+}
+
+.interim-text {
+  color: var(--muted);
+  font-style: italic;
+}

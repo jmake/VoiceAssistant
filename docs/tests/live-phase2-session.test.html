@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Live Phase 2 Tests — Live Session Engine</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 780px; margin: 24px auto; padding: 0 16px; }
+    .test-summary { font-weight: 700; padding: 10px 12px; border-radius: 6px; margin-bottom: 12px; background: #eee; }
+    .test-summary[data-status="pass"] { background: #d1fae5; color: #065f46; }
+    .test-summary[data-status="fail"] { background: #fee2e2; color: #991b1b; }
+    .live-status { font-size: 14px; padding: 8px 10px; border-radius: 6px; background: #eff6ff; color: #1e40af; margin-bottom: 12px; }
+    .test-list { list-style: none; padding: 0; display: grid; gap: 8px; }
+    .test-row { padding: 8px 10px; border-radius: 6px; border: 1px solid #ddd; }
+    .test-row.pass .badge { color: #065f46; font-weight: 700; }
+    .test-row.fail .badge { color: #991b1b; font-weight: 700; }
+    .detail { margin: 6px 0 0; font-size: 12px; white-space: pre-wrap; color: #7f1d1d; }
+  </style>
+</head>
+<body>
+  <h1>Live Phase 2 Automated Tests</h1>
+  <div id="live-status" class="live-status">Running session tests...</div>
+  <div id="results"></div>
+
+  <script type="module">
+    import { createWhisperClient } from '../src/whisper-client.js';
+    import { createLiveSession } from '../src-live/live-session.js';
+    import { test, assertEqual, assertTrue, assertThrows, runTests } from './test-runner.js';
+
+    const liveStatus = document.getElementById('live-status');
+
+    function createFakeAudio(onCommitRef) {
+      let active = false;
+      let snap = new Float32Array(0);
+      let flushPcm = new Float32Array(0);
+      return {
+        setSnapshot(pcm) { snap = pcm; },
+        setFlush(pcm) { flushPcm = pcm; },
+        async start() { active = true; },
+        async stop() {
+          active = false;
+          if (flushPcm.length > 0) onCommitRef.fn?.(flushPcm);
+          return flushPcm;
+        },
+        getSnapshot: () => snap,
+        isActive: () => active,
+      };
+    }
+
+    function createFakeClient(transcribeImpl) {
+      let busy = false;
+      let loaded = true;
+      return {
+        setLoaded: (v) => { loaded = v; },
+        isLoaded: () => loaded,
+        isBusy: () => busy,
+        async transcribe(pcm, opts) {
+          busy = true;
+          try { return await transcribeImpl(pcm, opts); } finally { busy = false; }
+        },
+      };
+    }
+
+    test('rolling poll emits interim updates when speech grows', async () => {
+      const updates = [];
+      const audio = createFakeAudio({});
+      const client = createFakeClient(async (pcm) => ({ text: `len:${pcm.length}`, elapsedMs: 50 }));
+      const session = createLiveSession({
+        client,
+        audio,
+        callbacks: { onUpdate: (u) => updates.push(u) },
+        config: { pollIntervalMs: 5000, minSpeechSec: 0.4, minGrowthSec: 0.4 },
+      });
+
+      await session.start();
+      audio.setSnapshot(new Float32Array(8000));
+      await session.poll();
+      assertEqual(updates.length, 1);
+      assertEqual(updates[0].interim, 'len:8000');
+
+      await session.poll(); // same length -> skipped
+      assertEqual(updates.length, 1, 'Unchanged snapshot must be skipped');
+
+      audio.setSnapshot(new Float32Array(16000));
+      await session.poll();
+      assertEqual(updates.length, 2);
+      assertEqual(updates[1].interim, 'len:16000');
+      await session.stop();
+    });
+
+    test('skips overlapping poll while busy and drains queued commit right after', async () => {
+      let releaseFirst;
+      let calls = 0;
+      const updates = [];
+      const audio = createFakeAudio({});
+      const client = createFakeClient((pcm) => {
+        calls += 1;
+        if (calls === 1) {
+          return new Promise((res) => { releaseFirst = () => res({ text: 'draft', elapsedMs: 10 }); });
+        }
+        return Promise.resolve({ text: 'final phrase', elapsedMs: 20 });
+      });
+
+      const session = createLiveSession({
+        client,
+        audio,
+        callbacks: { onUpdate: (u) => updates.push(u) },
+        config: { pollIntervalMs: 5000 },
+      });
+
+      await session.start();
+      audio.setSnapshot(new Float32Array(8000));
+      const p1 = session.poll();
+      assertEqual(client.isBusy(), true);
+
+      audio.setSnapshot(new Float32Array(16000));
+      session.poll(); // skipped because client is busy
+      session.enqueueCommit(new Float32Array(16000));
+      assertEqual(calls, 1, 'Must not overlap worker calls');
+
+      releaseFirst();
+      await p1;
+      const finalState = await session.stop();
+      assertEqual(calls, 2, 'Queued commit must run after interim finishes');
+      assertEqual(finalState.committed, 'final phrase');
+      assertEqual(finalState.interim, '');
+    });
+
+    test('stop() flushes final buffered utterance cleanly and reset() clears transcript', async () => {
+      const commitRef = { fn: null };
+      const audio = createFakeAudio(commitRef);
+      const client = createFakeClient(async () => ({ text: 'last words', elapsedMs: 15 }));
+      const session = createLiveSession({ client, audio, config: { pollIntervalMs: 5000 } });
+      commitRef.fn = (pcm) => session.enqueueCommit(pcm);
+
+      await session.start();
+      audio.setFlush(new Float32Array(16000));
+      const result = await session.stop();
+      assertEqual(result.committed, 'last words');
+      assertEqual(session.isRunning(), false);
+
+      session.reset();
+      assertEqual(session.getTranscript().committed, '');
+    });
+
+    test('worker errors notify onError without crashing and start() requires loaded model', async () => {
+      const errors = [];
+      const audio = createFakeAudio({});
+      const client = createFakeClient(async () => { throw new Error('worker failed'); });
+      client.setLoaded(false);
+      const session = createLiveSession({
+        client,
+        audio,
+        callbacks: { onError: (e) => errors.push(e.message) },
+        config: { pollIntervalMs: 5000 },
+      });
+
+      await assertThrows(() => session.start(), 'Must reject when model is not loaded');
+      client.setLoaded(true);
+      await session.start();
+      session.enqueueCommit(new Float32Array(8000));
+      await session.stop();
+      assertEqual(errors.length, 1);
+      assertEqual(errors[0], 'worker failed');
+    });
+
+    test('real whisper-client integration commits 1s 16 kHz utterance via createLiveSession', async () => {
+      liveStatus.textContent = 'Real Worker Test: loading onnx-community/whisper-base via existing whisper-client.js...';
+      const client = createWhisperClient();
+      const commitRef = { fn: null };
+      const audio = createFakeAudio(commitRef);
+      try {
+        const info = await client.load();
+        liveStatus.textContent = `Loaded on ${info.device}. Running live-session commit test...`;
+        const session = createLiveSession({
+          client,
+          audio,
+          getOptions: () => ({ language: 'en', task: 'transcribe' }),
+          config: { pollIntervalMs: 5000 },
+        });
+        commitRef.fn = (pcm) => session.enqueueCommit(pcm);
+
+        await session.start();
+        audio.setFlush(new Float32Array(16000));
+        const res = await session.stop();
+        assertEqual(typeof res.committed, 'string');
+        assertEqual(res.interim, '');
+        liveStatus.textContent = `Real Live Session test passed on ${info.device} (committed: "${res.committed}").`;
+      } finally {
+        client.dispose();
+      }
+    });
+
+    await runTests(document.getElementById('results'));
+  </script>
+</body>
+</html>

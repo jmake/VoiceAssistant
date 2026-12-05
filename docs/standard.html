@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Whisper Base — Local Voice to Text</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <main id="stt-app" class="app-card" data-state="idle">
+    <header class="app-header">
+      <div>
+        <h1>Voice to Text</h1>
+        <p class="subtitle">100% browser-side · onnx-community/whisper-base</p>
+      </div>
+      <div class="badges">
+        <span class="badge status-badge" data-role="status">Idle</span>
+        <span class="badge device-badge" data-role="device">Backend: —</span>
+      </div>
+    </header>
+
+    <div class="progress-wrap" data-role="progress-wrap" hidden>
+      <div class="progress-track">
+        <div class="progress-fill" data-role="progress-bar"></div>
+      </div>
+      <span class="progress-label" data-role="progress-label">0%</span>
+    </div>
+
+    <div class="error-banner" data-role="error" role="alert" hidden></div>
+
+    <section class="controls">
+      <button type="button" class="btn secondary" data-role="load-btn">Load Model</button>
+      <button type="button" class="btn primary" data-role="record-btn">Start Recording</button>
+      <button type="button" class="btn secondary" data-role="upload-btn">Upload Audio</button>
+      <input type="file" accept="audio/*" data-role="file-input" hidden />
+    </section>
+
+    <section class="options">
+      <label class="field">
+        <span>Language</span>
+        <select data-role="language"></select>
+      </label>
+      <label class="field">
+        <span>Task</span>
+        <select data-role="task"></select>
+      </label>
+    </section>
+
+    <section class="output">
+      <div class="output-header">
+        <span class="meta" data-role="meta">No transcript yet</span>
+        <div class="output-actions">
+          <button type="button" class="btn ghost" data-role="copy-btn" disabled>Copy</button>
+          <button type="button" class="btn ghost" data-role="clear-btn" disabled>Clear</button>
+        </div>
+      </div>
+      <textarea
+        data-role="transcript"
+        rows="7"
+        readonly
+        placeholder="Click Start Recording or Upload Audio to transcribe locally..."
+      ></textarea>
+    </section>
+  </main>
+  <script type="module" src="./src/app.js"></script>
+</body>
+</html>
